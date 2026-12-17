@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "NOQTE STUDIO",
+  "short_name": "NOQTE",
+  "description": "استودیوی اختصاصی ساخت نریشن فارسی نقطه کور",
+  "lang": "fa",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d0e12",
+  "theme_color": "#101116",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}
