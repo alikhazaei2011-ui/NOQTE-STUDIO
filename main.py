@@ -30,16 +30,16 @@ class VoicesRequest(BaseModel):
 
 def split_text(text, limit=1800):
     # Keep paragraph boundaries intact; split only very long paragraphs at sentence boundaries.
-    paragraphs = re.split(r"\\n\\s*\\n", text.strip())
+    paragraphs = re.split(r"\n\s*\n", text.strip())
     chunks = []
     for paragraph in paragraphs:
-        paragraph = re.sub(r"\\s+", " ", paragraph).strip()
+        paragraph = re.sub(r"\s+", " ", paragraph).strip()
         if not paragraph:
             continue
         if len(paragraph) <= limit:
             chunks.append(paragraph)
             continue
-        sentences = re.split(r"(?<=[.!?؟۔])\\s+", paragraph)
+        sentences = re.split(r"(?<=[.!?؟۔])\s+", paragraph)
         current = ""
         for sentence in sentences:
             sentence = sentence.strip()
