@@ -121,6 +121,8 @@ async def synthesize(req: TTSRequest, job_id: str | None = None):
             pause = AudioSegment.silent(duration=req.pause_ms)
             for i, part in enumerate(parts):
                 path = os.path.join(td, f"part_{i}.mp3")
+                if job_id:
+                    jobs[job_id].update(progress=max(8, int(i / len(parts) * 80)), message=f"در حال اتصال به موتور صدا؛ بخش {i+1} از {len(parts)}...")
                 if req.engine == "elevenlabs":
                     payload = {"text": part, "model_id": "eleven_multilingual_v2", "language_code": "fa",
                         "voice_settings": {"stability": 0.42, "similarity_boost": 0.82, "style": 0.25,
@@ -138,6 +140,8 @@ async def synthesize(req: TTSRequest, job_id: str | None = None):
                 else:
                     comm = edge_tts.Communicate(part, req.voice, rate=f"{req.rate:+d}%", pitch=f"{req.pitch:+d}Hz", volume=f"{req.volume:+d}%")
                     await comm.save(path)
+                if job_id:
+                    jobs[job_id].update(progress=max(25, int((i + 0.35) / len(parts) * 85)), message=f"صدا ساخته شد؛ در حال پردازش بخش {i+1} از {len(parts)}...")
                 segment = await asyncio.to_thread(AudioSegment.from_file, path, format="mp3")
                 combined += segment
                 if i < len(parts) - 1: combined += pause
@@ -149,6 +153,7 @@ async def synthesize(req: TTSRequest, job_id: str | None = None):
         return final
     except Exception as e:
         if job_id:
+            logger.exception("Narration generation failed")
             detail = e.detail if isinstance(e, HTTPException) else str(e)
             jobs[job_id].update(status="failed", error=str(detail)[:250], message="ساخت نریشن با خطا روبه‌رو شد")
         raise
