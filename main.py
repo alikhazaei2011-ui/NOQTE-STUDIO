@@ -47,7 +47,7 @@ async def home():
 
 @app.get("/manifest.json")
 async def manifest():
-    return {"name":"NOQTE STUDIO","short_name":"NOQTE","start_url":"/","display":"standalone","background_color":"#0d0e12","theme_color":"#101116","icons":[{"src":"/static/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]}
+    return FileResponse(BASE / "static" / "manifest.json", media_type="application/manifest+json")
 
 @app.get("/sw.js")
 async def service_worker():
