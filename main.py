@@ -1,4 +1,4 @@
-import asyncio, os, re, tempfile, uuid
+import asyncio, logging, os, re, tempfile, uuid
 from pathlib import Path
 from typing import Literal
 import httpx
@@ -8,6 +8,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import edge_tts
 from pydub import AudioSegment
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("noqte")
 
 app = FastAPI(title="NOQTE STUDIO")
 jobs = {}
@@ -29,7 +32,7 @@ class TTSRequest(BaseModel):
 class VoicesRequest(BaseModel):
     api_key: str = Field(min_length=10, max_length=300)
 
-def split_text(text, limit=1800):
+def split_text(text, limit=600):
     # Keep paragraph boundaries intact; split only very long paragraphs at sentence boundaries.
     paragraphs = re.split(r"\n\s*\n", text.strip())
     chunks = []
@@ -119,7 +122,7 @@ async def synthesize(req: TTSRequest, job_id: str | None = None):
             for i, part in enumerate(parts):
                 path = os.path.join(td, f"part_{i}.mp3")
                 if req.engine == "elevenlabs":
-                    payload = {"text": part, "model_id": "eleven_v4", "language_code": "fa",
+                    payload = {"text": part, "model_id": "eleven_multilingual_v2", "language_code": "fa",
                         "voice_settings": {"stability": 0.42, "similarity_boost": 0.82, "style": 0.25,
                         "use_speaker_boost": True, "speed": max(0.7, min(1.2, 1 + req.rate / 100))}}
                     async with httpx.AsyncClient(timeout=120) as client:
@@ -135,12 +138,13 @@ async def synthesize(req: TTSRequest, job_id: str | None = None):
                 else:
                     comm = edge_tts.Communicate(part, req.voice, rate=f"{req.rate:+d}%", pitch=f"{req.pitch:+d}Hz", volume=f"{req.volume:+d}%")
                     await comm.save(path)
-                combined += AudioSegment.from_file(path, format="mp3")
+                segment = await asyncio.to_thread(AudioSegment.from_file, path, format="mp3")
+                combined += segment
                 if i < len(parts) - 1: combined += pause
                 if job_id: jobs[job_id].update(progress=int((i + 1) / len(parts) * 90), message=f"در حال ساخت بخش {i+1} از {len(parts)}...")
             if job_id: jobs[job_id].update(progress=95, message="در حال ترکیب و آماده‌سازی فایل نهایی...")
             final = os.path.join(tempfile.gettempdir(), f"noqte-{uuid.uuid4().hex}.mp3")
-            combined.export(final, format="mp3", bitrate=f"{req.bitrate}k")
+            await asyncio.to_thread(combined.export, final, format="mp3", bitrate=f"{req.bitrate}k")
         if job_id: jobs[job_id].update(status="done", progress=100, message="نریشن آماده شد", path=final)
         return final
     except Exception as e:
