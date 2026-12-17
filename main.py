@@ -1,4 +1,4 @@
-import asyncio, os, re, tempfile
+import asyncio, os, re, tempfile, uuid
 from pathlib import Path
 from typing import Literal
 import httpx
@@ -10,6 +10,7 @@ import edge_tts
 from pydub import AudioSegment
 
 app = FastAPI(title="NOQTE STUDIO")
+jobs = {}
 BASE = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
@@ -105,14 +106,12 @@ async def elevenlabs_voices(req: VoicesRequest):
     except Exception:
         raise HTTPException(502, "ارتباط با سرویس صدا برقرار نشد.")
 
-@app.post("/api/tts")
-async def make_tts(req: TTSRequest):
+async def synthesize(req: TTSRequest, job_id: str | None = None):
     parts = split_text(req.text)
     if not parts:
         raise HTTPException(400, "متن قابل تبدیل نیست.")
-    if req.engine == "elevenlabs":
-        if not req.elevenlabs_api_key or not req.elevenlabs_voice_id:
-            raise HTTPException(400, "برای صدای حرفه‌ای، کلید API و یک گوینده ElevenLabs را انتخاب کن.")
+    if req.engine == "elevenlabs" and (not req.elevenlabs_api_key or not req.elevenlabs_voice_id):
+        raise HTTPException(400, "کلید API و گوینده ElevenLabs را انتخاب کن.")
     try:
         with tempfile.TemporaryDirectory() as td:
             combined = AudioSegment.empty()
@@ -120,51 +119,67 @@ async def make_tts(req: TTSRequest):
             for i, part in enumerate(parts):
                 path = os.path.join(td, f"part_{i}.mp3")
                 if req.engine == "elevenlabs":
-                    payload = {
-                        "text": part,
-                        "model_id": "eleven_v4",
-                        "language_code": "fa",
-                        "voice_settings": {
-                            "stability": 0.42,
-                            "similarity_boost": 0.82,
-                            "style": 0.25,
-                            "use_speaker_boost": True,
-                            "speed": max(0.7, min(1.2, 1 + req.rate / 100))
-                        }
-                    }
+                    payload = {"text": part, "model_id": "eleven_v4", "language_code": "fa",
+                        "voice_settings": {"stability": 0.42, "similarity_boost": 0.82, "style": 0.25,
+                        "use_speaker_boost": True, "speed": max(0.7, min(1.2, 1 + req.rate / 100))}}
                     async with httpx.AsyncClient(timeout=120) as client:
                         response = await client.post(
                             f"https://api.elevenlabs.io/v1/text-to-speech/{req.elevenlabs_voice_id}?output_format=mp3_44100_128",
-                            headers={"xi-api-key": req.elevenlabs_api_key, "Content-Type": "application/json"},
-                            json=payload
-                        )
+                            headers={"xi-api-key": req.elevenlabs_api_key, "Content-Type": "application/json"}, json=payload)
                     if response.status_code != 200:
-                        detail = "سرویس ElevenLabs خطا داد؛ اعتبار حساب، کلید و دسترسی گوینده را بررسی کن."
-                        if response.status_code == 401:
-                            detail = "کلید API معتبر نیست."
-                        elif response.status_code == 429:
-                            detail = "سهمیه رایگان یا محدودیت درخواست ElevenLabs تمام شده است."
+                        detail = "سرویس ElevenLabs خطا داد؛ کلید، اعتبار حساب و دسترسی گوینده را بررسی کن."
+                        if response.status_code == 401: detail = "کلید API معتبر نیست."
+                        elif response.status_code == 429: detail = "سهمیه یا محدودیت درخواست ElevenLabs تمام شده است."
                         raise HTTPException(response.status_code, detail)
-                    with open(path, "wb") as audio_file:
-                        audio_file.write(response.content)
+                    with open(path, "wb") as audio_file: audio_file.write(response.content)
                 else:
-                    comm = edge_tts.Communicate(
-                        part, req.voice,
-                        rate=f"{req.rate:+d}%",
-                        pitch=f"{req.pitch:+d}Hz",
-                        volume=f"{req.volume:+d}%"
-                    )
+                    comm = edge_tts.Communicate(part, req.voice, rate=f"{req.rate:+d}%", pitch=f"{req.pitch:+d}Hz", volume=f"{req.volume:+d}%")
                     await comm.save(path)
                 combined += AudioSegment.from_file(path, format="mp3")
-                if i < len(parts) - 1:
-                    combined += pause
-            final = os.path.join(tempfile.gettempdir(), f"noqte-{next(tempfile._get_candidate_names())}.mp3")
+                if i < len(parts) - 1: combined += pause
+                if job_id: jobs[job_id].update(progress=int((i + 1) / len(parts) * 90), message=f"در حال ساخت بخش {i+1} از {len(parts)}...")
+            if job_id: jobs[job_id].update(progress=95, message="در حال ترکیب و آماده‌سازی فایل نهایی...")
+            final = os.path.join(tempfile.gettempdir(), f"noqte-{uuid.uuid4().hex}.mp3")
             combined.export(final, format="mp3", bitrate=f"{req.bitrate}k")
-        return FileResponse(final, media_type="audio/mpeg", filename="noqte-narration.mp3")
-    except HTTPException:
-        raise
+        if job_id: jobs[job_id].update(status="done", progress=100, message="نریشن آماده شد", path=final)
+        return final
     except Exception as e:
-        raise HTTPException(502, f"خطا در موتور تبدیل گفتار: {str(e)[:250]}")
+        if job_id:
+            detail = e.detail if isinstance(e, HTTPException) else str(e)
+            jobs[job_id].update(status="failed", error=str(detail)[:250], message="ساخت نریشن با خطا روبه‌رو شد")
+        raise
+
+@app.post("/api/tts/jobs")
+async def start_tts_job(req: TTSRequest):
+    parts = split_text(req.text)
+    if not parts: raise HTTPException(400, "متن قابل تبدیل نیست.")
+    if req.engine == "elevenlabs" and (not req.elevenlabs_api_key or not req.elevenlabs_voice_id):
+        raise HTTPException(400, "کلید API و گوینده ElevenLabs را انتخاب کن.")
+    job_id = uuid.uuid4().hex
+    jobs[job_id] = {"status": "running", "progress": 0, "message": "در حال شروع موتور صدا..."}
+    async def runner():
+        try: await synthesize(req, job_id)
+        except Exception: pass
+    asyncio.create_task(runner())
+    return {"job_id": job_id}
+
+@app.get("/api/tts/jobs/{job_id}")
+async def get_tts_job(job_id: str):
+    job = jobs.get(job_id)
+    if not job: raise HTTPException(404, "درخواست ساخت پیدا نشد.")
+    return {k: v for k, v in job.items() if k != "path"}
+
+@app.get("/api/tts/jobs/{job_id}/audio")
+async def get_tts_audio(job_id: str):
+    job = jobs.get(job_id)
+    if not job or job.get("status") != "done" or not job.get("path"):
+        raise HTTPException(404, "فایل صوتی هنوز آماده نیست.")
+    return FileResponse(job["path"], media_type="audio/mpeg", filename="noqte-narration.mp3")
+
+@app.post("/api/tts")
+async def make_tts(req: TTSRequest):
+    final = await synthesize(req)
+    return FileResponse(final, media_type="audio/mpeg", filename="noqte-narration.mp3")
 
 if __name__ == "__main__":
     import uvicorn
